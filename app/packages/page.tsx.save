@@ -1,0 +1,672 @@
+   name: string;
+   data: number;
+   dataUnit: string;
+   duration: number;
+   durationUnit: string;
+   price: number;
+   regionCode: string;
+   regionName: string;
+}
+
+interface SyncResult {
+   success: boolean;
+   message: string;
+   data?: {
+      locations: number;
+      packages: number;
+      sample: Package[];
+   };
+}
+
+interface Region {
+   code: string;
+   name: string;
+   subLocations?: any[];
+}
+
+export default function PackagesPage() {
+   const [packages, setPackages] = useState<Package[]>([]);
+   const [loading, setLoading] = useState(false);
+   const [syncing, setSyncing] = useState(false);
+   const [searchQuery, setSearchQuery] = useState("");
+   const [selectedRegion, setSelectedRegion] = useState<string>("all");
+   const [syncResult, setSyncResult] = useState<SyncResult | null>(null);
+   const [currentPage, setCurrentPage] = useState(1);
+   const [regions, setRegions] = useState<Region[]>([]);
+   const [regionOptions, setRegionOptions] = useState([
+      { value: 'all', label: 'All Regions' },
+   ]);
+   const [showModal, setShowModal] = useState(false);
+   const [editingPackage, setEditingPackage] = useState<Package | null>(null);
+   const [formData, setFormData] = useState({
+      packageCode: '',
+      name: '',
+      data: 1,
+      dataUnit: 'GB',
+      duration: 7,
+      durationUnit: 'DAY',
+      price: 0,
+      regionCode: 'ID',
+      regionName: 'Indonesia'
+   });
+
+   const itemsPerPage = 20;
+
+   // Fetch regions dari API
+   useEffect(() => {
+      const fetchRegions = async () => {
+         try {
+            const response = await fetch('/api/proxy/locations');
+            const data = await response.json();
+            
+            if (data.success) {
+               const regionsList = data.data || [];
+               setRegions(regionsList);
+               
+               // Buat region options dari API
+               const options = [
+                  { value: 'all', label: 'All Regions' },
+                  ...regionsList.map((r: Region) => ({
+                     value: r.code,
+                     label: `${r.name} (${r.code})`
+                  }))
+               ];
+               setRegionOptions(options);
+               
+               // Set default selected region ke ID kalau ada
+               if (regionsList.some((r: Region) => r.code === 'ID')) {
+                  setSelectedRegion('ID');
+               }
+            }
+         } catch (error) {
+            console.error('Failed to fetch regions:', error);
+            // Fallback options
+            setRegionOptions([
+               { value: 'all', label: 'All Regions' },
+               { value: 'ID', label: 'Indonesia (ID)' },
+               { value: 'SG', label: 'Singapore (SG)' },
+               { value: 'MY', label: 'Malaysia (MY)' },
+               { value: 'JP', label: 'Japan (JP)' },
+               { value: 'KR', label: 'South Korea (KR)' },
+               { value: 'US', label: 'United States (US)' },
+            ]);
+         }
+      };
+
+      fetchRegions();
+   }, []);
+
+   // Fetch packages
+   const fetchPackages = async () => {
+      try {
+         setLoading(true);
+         const response = await fetch('/api/packages');
+         const data = await response.json();
+         
+         if (data.success) {
+            setPackages(data.data || []);
+            localStorage.setItem('packages', JSON.stringify(data.data || []));
+         }
+      } catch (error) {
+         console.error('Failed to fetch packages:', error);
+         const saved = localStorage.getItem('packages');
+         if (saved) {
+            setPackages(JSON.parse(saved));
+         }
+      } finally {
+         setLoading(false);
+      }
+   };
+
+   // Initial fetch
+   useEffect(() => {
+      fetchPackages();
+   }, []);
+
+   // Sync packages
+   const syncPackages = async () => {
+      try {
+         setSyncing(true);
+         setSyncResult(null);
+
+         const response = await fetch('/api/esim-sync', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ 
+               regionCode: selectedRegion === 'all' ? 'all' : selectedRegion,
+               limit: 50 
+            }),
+         });
+
+         const data = await response.json();
+         
+         if (data.success) {
+            setSyncResult({
+               success: true,
+               message: `✅ Synced ${data.data?.packages || 0} packages`
+            });
+            
+            // Refresh packages
+            fetchPackages();
+         } else {
+            setSyncResult({
+               success: false,
+               message: data.error || 'Sync failed'
+            });
+         }
+      } catch (error: any) {
+         setSyncResult({
+            success: false,
+            message: `Error: ${error.message}`
+         });
+      } finally {
+         setSyncing(false);
+      }
+   };
+
+   // Handle form input change
+   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+      const { name, value } = e.target;
+      setFormData(prev => ({
+         ...prev,
+         [name]: name === 'data' || name === 'duration' || name === 'price' ? Number(value) : value
+      }));
+   };
+
+   // Open modal for add
+   const handleAdd = () => {
+      setEditingPackage(null);
+      setFormData({
+         packageCode: '',
+         name: '',
+         data: 1,
+         dataUnit: 'GB',
+         duration: 7,
+         durationUnit: 'DAY',
+         price: 0,
+         regionCode: 'ID',
+         regionName: 'Indonesia'
+      });
+      setShowModal(true);
+   };
+
+   // Open modal for edit
+   const handleEdit = (pkg: Package) => {
+      setEditingPackage(pkg);
+      setFormData(pkg);
+      setShowModal(true);
+   };
+
+   // Save package (add or update)
+   const handleSave = async () => {
+      try {
+         const url = editingPackage 
+            ? `/api/admin/packages?code=${editingPackage.packageCode}`
+            : '/api/admin/packages';
+         
+         const method = editingPackage ? 'PUT' : 'POST';
+         
+         const response = await fetch(url, {
+            method,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(formData)
+         });
+         
+         if (response.ok) {
+            setShowModal(false);
+            fetchPackages(); // Refresh list
+         }
+      } catch (error) {
+         console.error('Failed to save package:', error);
+      }
+   };
+
+   // Delete package
+   const handleDelete = async (packageCode: string) => {
+      if (!confirm('Are you sure you want to delete this package?')) return;
+      
+      try {
+         const response = await fetch(`/api/admin/packages?code=${packageCode}`, {
+            method: 'DELETE'
+         });
+         
+         if (response.ok) {
+            fetchPackages(); // Refresh list
+         }
+      } catch (error) {
+         console.error('Failed to delete package:', error);
+      }
+   };
+
+   // Filter packages
+   const filteredPackages = packages.filter(pkg => {
+      const matchesSearch = pkg.name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                           pkg.packageCode?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                           pkg.regionName?.toLowerCase().includes(searchQuery.toLowerCase());
+      const matchesRegion = selectedRegion === 'all' || pkg.regionCode === selectedRegion;
+      return matchesSearch && matchesRegion;
+   });
+
+   // Pagination
+   const totalPages = Math.ceil(filteredPackages.length / itemsPerPage);
+   const paginatedPackages = filteredPackages.slice(
+      (currentPage - 1) * itemsPerPage,
+      currentPage * itemsPerPage
+   );
+
+   return (
+      <div className="p-6 space-y-6">
+         {/* Header */}
+         <div className="flex justify-between items-center">
+            <div>
+               <h1 className="text-2xl font-bold text-gray-900">eSIM Packages</h1>
+               <p className="text-gray-500 mt-1">Manage packages from eSIM Access</p>
+            </div>
+            <div className="flex space-x-3">
+               <select
+                  value={selectedRegion}
+                  onChange={(e) => setSelectedRegion(e.target.value)}
+                  className="px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+               >
+                  {regionOptions.map(option => (
+                     <option key={option.value} value={option.value}>
+                        {option.label}
+                     </option>
+                  ))}
+               </select>
+               <button
+                  onClick={handleAdd}
+                  className="flex items-center space-x-2 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700"
+               >
+                  <Plus className="w-4 h-4" />
+                  <span>Add Package</span>
+               </button>
+               <button
+                  onClick={syncPackages}
+                  disabled={syncing}
+                  className="flex items-center space-x-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50"
+               >
+                  {syncing ? (
+                     <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                     <RefreshCw className="w-4 h-4" />
+                  )}
+                  <span>Sync Packages</span>
+               </button>
+            </div>
+         </div>
+
+         {/* Sync Result */}
+         {syncResult && (
+            <div className={`p-4 rounded-lg flex items-start space-x-3 ${
+               syncResult.success ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'
+            }`}>
+               {syncResult.success ? (
+                  <CheckCircle className="w-5 h-5 mt-0.5 flex-shrink-0" />
+               ) : (
+                  <AlertCircle className="w-5 h-5 mt-0.5 flex-shrink-0" />
+               )}
+               <div className="flex-1">
+                  <p>{syncResult.message}</p>
+                  {syncResult.success && syncResult.data && (
+                     <p className="text-sm mt-1">
+                        📍 {syncResult.data.locations} locations · 📦 {syncResult.data.packages} packages
+                     </p>
+                  )}
+               </div>
+               <button onClick={() => setSyncResult(null)} className="text-gray-400 hover:text-gray-600">
+                  <XCircle className="w-4 h-4" />
+               </button>
+            </div>
+         )}
+
+         {/* Stats */}
+         <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+            <div className="bg-white rounded-lg border border-gray-200 p-4">
+               <div className="flex items-center space-x-3">
+                  <div className="p-2 bg-blue-100 rounded-lg">
+                     <Package className="w-5 h-5 text-blue-600" />
+                  </div>
+                  <div>
+                     <p className="text-sm text-gray-500">Total Packages</p>
+                     <p className="text-2xl font-semibold">{packages.length}</p>
+                  </div>
+               </div>
+            </div>
+            <div className="bg-white rounded-lg border border-gray-200 p-4">
+               <div className="flex items-center space-x-3">
+                  <div className="p-2 bg-green-100 rounded-lg">
+                     <Globe className="w-5 h-5 text-green-600" />
+                  </div>
+                  <div>
+                     <p className="text-sm text-gray-500">Regions</p>
+                     <p className="text-2xl font-semibold">
+                        {new Set(packages.map(p => p.regionCode)).size}
+                     </p>
+                  </div>
+               </div>
+            </div>
+            <div className="bg-white rounded-lg border border-gray-200 p-4">
+               <div className="flex items-center space-x-3">
+                  <div className="p-2 bg-purple-100 rounded-lg">
+                     <Download className="w-5 h-5 text-purple-600" />
+                  </div>
+                  <div>
+                     <p className="text-sm text-gray-500">Last Sync</p>
+                     <p className="text-sm font-medium">
+                        {syncResult?.success ? 'Just now' : 'Never'}
+                     </p>
+                  </div>
+               </div>
+            </div>
+            <div className="bg-white rounded-lg border border-gray-200 p-4">
+               <div className="flex items-center space-x-3">
+                  <div className="p-2 bg-yellow-100 rounded-lg">
+                     <Filter className="w-5 h-5 text-yellow-600" />
+                  </div>
+                  <div>
+                     <p className="text-sm text-gray-500">Filtered</p>
+                     <p className="text-2xl font-semibold">{filteredPackages.length}</p>
+                  </div>
+               </div>
+            </div>
+         </div>
+
+         {/* Search */}
+         <div className="bg-white rounded-lg border border-gray-200 p-4">
+            <div className="relative">
+               <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400 w-4 h-4" />
+               <input
+                  type="text"
+                  placeholder="Search packages by name, code, or region..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+               />
+            </div>
+         </div>
+
+         {/* Packages Table */}
+         <div className="bg-white rounded-lg border border-gray-200 overflow-hidden">
+            <div className="overflow-x-auto">
+               <table className="w-full">
+                  <thead className="bg-gray-50 border-b border-gray-200">
+                     <tr>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">
+                           Package Code
+                        </th>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">
+                           Name
+                        </th>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">
+                           Region
+                        </th>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">
+                           Data
+                        </th>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">
+                           Duration
+                        </th>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">
+                           Price
+                        </th>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">
+                           Actions
+                        </th>
+                     </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-200">
+                     {loading ? (
+                        <tr>
+                           <td colSpan={7} className="px-6 py-8 text-center">
+                              <Loader2 className="w-6 h-6 animate-spin mx-auto text-blue-600" />
+                           </td>
+                        </tr>
+                     ) : paginatedPackages.length === 0 ? (
+                        <tr>
+                           <td colSpan={7} className="px-6 py-8 text-center text-gray-500">
+                              No packages found. Click "Sync Packages" to fetch from eSIM Access or "Add Package" to create manually.
+                           </td>
+                        </tr>
+                     ) : (
+                        paginatedPackages.map((pkg, idx) => (
+                           <tr key={idx} className="hover:bg-gray-50">
+                              <td className="px-6 py-4 whitespace-nowrap text-sm font-mono text-gray-900">
+                                 {pkg.packageCode}
+                              </td>
+                              <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+                                 {pkg.name}
+                              </td>
+                              <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+                                 {pkg.regionCode} - {pkg.regionName}
+                              </td>
+                              <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+                                 {pkg.data} {pkg.dataUnit}
+                              </td>
+                              <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+                                 {pkg.duration} {pkg.durationUnit}
+                              </td>
+                              <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+                                 ${pkg.price}
+                              </td>
+                              <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+                                 <div className="flex space-x-2">
+                                    <button
+                                       onClick={() => handleEdit(pkg)}
+                                       className="text-blue-600 hover:text-blue-800"
+                                       title="Edit"
+                                    >
+                                       <Edit className="w-4 h-4" />
+                                    </button>
+                                    <button
+                                       onClick={() => handleDelete(pkg.packageCode)}
+                                       className="text-red-600 hover:text-red-800"
+                                       title="Delete"
+                                    >
+                                       <Trash2 className="w-4 h-4" />
+                                    </button>
+                                    <button
+                                       className="text-gray-600 hover:text-gray-800"
+                                       title="View Details"
+                                    >
+                                       <Eye className="w-4 h-4" />
+                                    </button>
+                                 </div>
+                              </td>
+                           </tr>
+                        ))
+                     )}
+                  </tbody>
+               </table>
+            </div>
+
+            {/* Pagination */}
+            {filteredPackages.length > 0 && (
+               <div className="px-6 py-4 border-t border-gray-200 flex items-center justify-between">
+                  <div className="text-sm text-gray-500">
+                     Showing {((currentPage - 1) * itemsPerPage) + 1} to {Math.min(currentPage * itemsPerPage, filteredPackages.length)} of {filteredPackages.length} packages
+                  </div>
+                  <div className="flex space-x-2">
+                     <button
+                        onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                        disabled={currentPage === 1}
+                        className="p-2 border border-gray-300 rounded-lg disabled:opacity-50 hover:bg-gray-50"
+                     >
+                        <ChevronLeft className="w-4 h-4" />
+                     </button>
+                     <span className="px-4 py-2 text-sm text-gray-700">
+                        Page {currentPage} of {totalPages}
+                     </span>
+                     <button
+                        onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+                        disabled={currentPage === totalPages}
+                        className="p-2 border border-gray-300 rounded-lg disabled:opacity-50 hover:bg-gray-50"
+                     >
+                        <ChevronRight className="w-4 h-4" />
+                     </button>
+                  </div>
+               </div>
+            )}
+         </div>
+
+         {/* Modal for Add/Edit Package */}
+         {showModal && (
+            <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+               <div className="bg-white rounded-lg p-6 max-w-md w-full">
+                  <h2 className="text-xl font-bold mb-4">
+                     {editingPackage ? 'Edit Package' : 'Add New Package'}
+                  </h2>
+                  
+                  <div className="space-y-4">
+                     <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">
+                           Package Code
+                        </label>
+                        <input
+                           type="text"
+                           name="packageCode"
+                           value={formData.packageCode}
+                           onChange={handleInputChange}
+                           className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                           required
+                        />
+                     </div>
+
+                     <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">
+                           Name
+                        </label>
+                        <input
+                           type="text"
+                           name="name"
+                           value={formData.name}
+                           onChange={handleInputChange}
+                           className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                           required
+                        />
+                     </div>
+
+                     <div className="grid grid-cols-2 gap-4">
+                        <div>
+                           <label className="block text-sm font-medium text-gray-700 mb-1">
+                               Data (GB)
+                           </label>
+                           <input
+                              type="number"
+                              name="data"
+                              value={formData.data}
+                              onChange={handleInputChange}
+                              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                              min="0.1"
+                              step="0.1"
+                           />
+                        </div>
+                        <div>
+                           <label className="block text-sm font-medium text-gray-700 mb-1">
+                               Data Unit
+                           </label>
+                           <select
+                              name="dataUnit"
+                              value={formData.dataUnit}
+                              onChange={handleInputChange}
+                              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                           >
+                              <option value="GB">GB</option>
+                              <option value="MB">MB</option>
+                           </select>
+                        </div>
+                     </div>
+
+                     <div className="grid grid-cols-2 gap-4">
+                        <div>
+                           <label className="block text-sm font-medium text-gray-700 mb-1">
+                               Duration
+                           </label>
+                           <input
+                              type="number"
+                              name="duration"
+                              value={formData.duration}
+                              onChange={handleInputChange}
+                              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                              min="1"
+                           />
+                        </div>
+                        <div>
+                           <label className="block text-sm font-medium text-gray-700 mb-1">
+                               Duration Unit
+                           </label>
+                           <select
+                              name="durationUnit"
+                              value={formData.durationUnit}
+                              onChange={handleInputChange}
+                              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                           >
+                              <option value="DAY">Days</option>
+                              <option value="MONTH">Months</option>
+                           </select>
+                        </div>
+                     </div>
+
+                     <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">
+                           Price ($)
+                        </label>
+                        <input
+                           type="number"
+                           name="price"
+                           value={formData.price}
+                           onChange={handleInputChange}
+                           className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                           min="0"
+                           step="0.01"
+                        />
+                     </div>
+
+                     <div className="grid grid-cols-2 gap-4">
+                        <div>
+                           <label className="block text-sm font-medium text-gray-700 mb-1">
+                               Region Code
+                           </label>
+                           <input
+                              type="text"
+                              name="regionCode"
+                              value={formData.regionCode}
+                              onChange={handleInputChange}
+                              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                           />
+                        </div>
+                        <div>
+                           <label className="block text-sm font-medium text-gray-700 mb-1">
+                               Region Name
+                           </label>
+                           <input
+                              type="text"
+                              name="regionName"
+                              value={formData.regionName}
+                              onChange={handleInputChange}
+                              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                           />
+                        </div>
+                     </div>
+                  </div>
+
+                  <div className="flex justify-end space-x-3 mt-6">
+                     <button
+                        onClick={() => setShowModal(false)}
+                        className="px-4 py-2 border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-50"
+                     >
+                        Cancel
+                     </button>
+                     <button
+                        onClick={handleSave}
+                        className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700"
+                     >
+                        {editingPackage ? 'Update' : 'Create'}
+                     </button>
+                  </div>
+               </div>
+            </div>
+         )}
+      </div>
+   );
+}
